@@ -1,0 +1,196 @@
+"""
+ST market-news filter.
+
+Reads The Straits Times RSS feeds, keeps only the market-moving headlines,
+and posts each one as a single line to a Telegram channel or chat.
+
+Runs every few minutes on GitHub Actions (see .github/workflows/news.yml),
+or by hand:  python news_filter.py --dry-run
+"""
+import argparse
+import calendar
+from datetime import datetime, timezone, timedelta
+import html
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import feedparser
+import requests
+
+# ---------------------------------------------------------------- settings
+FEEDS = [
+    "https://www.straitstimes.com/rss.xml",                 # Latest
+    "https://www.straitstimes.com/news/business/rss.xml",   # Business
+    "https://www.straitstimes.com/news/singapore/rss.xml",  # Singapore
+    "https://www.straitstimes.com/news/asia/rss.xml",       # Asia
+]
+SEEN_FILE = Path(__file__).with_name("seen.json")
+SEEN_LIMIT = 3000            # how many headline links to remember
+MAX_POSTS_PER_RUN = 15       # safety cap so a backlog never floods the chat
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5")
+
+# Used when there is no Anthropic API key, and as a backstop if Claude fails.
+KEEP_WORDS = r"""
+stock|stocks|shares|equit|sti\b|sgx|nasdaq|s&p|dow\b|wall street|market|sell-off|selloff|rally|
+fed\b|federal reserve|mas\b|central bank|interest rate|rate cut|rate hike|yield|bond|treasur|
+inflation|cpi\b|gdp|recession|jobs report|payroll|unemployment|economy|economic|tariff|trade war|
+bitcoin|crypto|ether|gold\b|oil\b|brent|crude|us\$|s\$|billion|trillion|
+earnings|profit|revenue|results|guidance|dividend|ipo\b|listing|delist|reit|
+acquire|acquisition|merger|takeover|stake|deal|buyback|
+dbs\b|ocbc|uob\b|singtel|capitaland|keppel|sembcorp|sats\b|grab\b|sea\b|
+nvidia|apple|microsoft|alphabet|google|amazon|meta\b|tesla|openai|anthropic|tsmc|
+ringgit|yen\b|yuan|dollar|currency|forex|exports|imports|budget
+"""
+DROP_WORDS = r"""
+st headstart|podcast|video:|watch:|quiz|crossword|sudoku|horoscope|recipe|
+forum:|letters?:|opinion|commentary|askST|ask st\b|in pictures|photos:
+"""
+KEEP_RE = re.compile(r"\b(?:" + KEEP_WORDS.replace("\n", "").strip() + ")", re.I)
+DROP_RE = re.compile(r"\b(?:" + DROP_WORDS.replace("\n", "").strip() + ")", re.I)
+
+CLAUDE_PROMPT = """You filter news headlines for a Singapore-based investor who wants only market-moving news.
+
+KEEP a headline if it is likely to matter for stock, bond, crypto, currency or commodity markets in the US, Singapore or globally:
+- market moves (indices, bitcoin, gold, oil, currencies, big single-stock moves)
+- central banks, interest rates, inflation, GDP, jobs and other economic data
+- major company news: earnings, guidance, deals, big contracts, IPOs, layoffs, regulatory action
+- government policy, tariffs, sanctions or geopolitics with a clear market impact
+- Singapore-listed companies, S-REITs and Singapore banks
+
+DROP everything else: lifestyle, opinion, letters, crime, accidents, sports, entertainment, local human-interest stories, explainers, podcasts and videos.
+
+Headlines (numbered):
+{items}
+
+Reply with JSON only, in this shape: {{"keep": [numbers of the headlines to keep]}}"""
+
+# ---------------------------------------------------------------- helpers
+def load_seen():
+    if SEEN_FILE.exists():
+        try:
+            return json.loads(SEEN_FILE.read_text())
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def save_seen(seen):
+    SEEN_FILE.write_text(json.dumps(seen[-SEEN_LIMIT:], indent=0))
+
+
+def fetch_items(feed_urls):
+    items, seen_links = [], set()
+    for url in feed_urls:
+        parsed = feedparser.parse(url, agent="st-news-filter/1.0")
+        if parsed.bozo and not parsed.entries:
+            print(f"warning: could not read {url}: {parsed.get('bozo_exception')}", file=sys.stderr)
+            continue
+        for e in parsed.entries:
+            link = (e.get("link") or "").split("?")[0]
+            title = html.unescape((e.get("title") or "").strip())
+            if not link or not title or link in seen_links:
+                continue
+            seen_links.add(link)
+            ts = e.get("published_parsed") or e.get("updated_parsed")
+            items.append({"link": link, "title": title, "ts": calendar.timegm(ts) if ts else 0})
+    items.sort(key=lambda i: i["ts"])  # oldest first, so the chat reads in order
+    return items
+
+
+def keyword_filter(items):
+    return [i for i in items if KEEP_RE.search(i["title"]) and not DROP_RE.search(i["title"])]
+
+
+def claude_filter(items):
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key or not items:
+        return None
+    import anthropic
+    numbered = "\n".join(f"{n}. {i['title']}" for n, i in enumerate(items, 1))
+    try:
+        client = anthropic.Anthropic(api_key=key)
+        msg = client.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=400,
+            messages=[{"role": "user", "content": CLAUDE_PROMPT.format(items=numbered)}],
+        )
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+        match = re.search(r"\{.*\}", text, re.S)
+        keep = json.loads(match.group(0))["keep"] if match else []
+        return [items[n - 1] for n in keep if isinstance(n, int) and 1 <= n <= len(items)]
+    except Exception as exc:  # fall back to keywords rather than miss news
+        print(f"warning: Claude filter failed ({exc}); using keywords", file=sys.stderr)
+        return None
+
+
+def format_line(item):
+    sgt = timezone(timedelta(hours=8))
+    when = datetime.fromtimestamp(item["ts"], sgt).strftime("%H:%M") if item["ts"] else ""
+    title = html.escape(item["title"])
+    return f'{when + "  " if when else ""}<a href="{item["link"]}">{title}</a>'
+
+
+def post_telegram(line, retry=True):
+    token, chat = os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"]
+    r = requests.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        json={"chat_id": chat, "text": line, "parse_mode": "HTML", "disable_web_page_preview": True},
+        timeout=20,
+    )
+    if r.status_code == 429 and retry:  # rate limited: wait and retry once
+        time.sleep(r.json().get("parameters", {}).get("retry_after", 5))
+        return post_telegram(line, retry=False)
+    r.raise_for_status()
+
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true", help="print instead of posting; don't save seen.json")
+    ap.add_argument("--feeds", nargs="*", help="override the feed list (URLs or local files)")
+    args = ap.parse_args()
+
+    seen = load_seen()
+    items = fetch_items(args.feeds or FEEDS)
+    if not items:
+        print("no items fetched")
+        return
+
+    if seen is None and not args.dry_run:
+        # First run: remember what's already there so the chat isn't flooded.
+        save_seen([i["link"] for i in items])
+        print(f"first run: marked {len(items)} existing headlines as seen; new ones post from the next run")
+        return
+
+    seen = seen or []
+    seen_set = set(seen)
+    new = [i for i in items if i["link"] not in seen_set]
+    if not new:
+        print("nothing new")
+        return
+
+    keep = claude_filter(new)
+    method = "claude"
+    if keep is None:
+        keep, method = keyword_filter(new), "keywords"
+    keep = keep[-MAX_POSTS_PER_RUN:]
+    print(f"{len(new)} new, {len(keep)} kept ({method})")
+
+    for item in keep:
+        line = format_line(item)
+        if args.dry_run:
+            print("POST:", re.sub("<[^>]+>", "", line))
+        else:
+            post_telegram(line)
+            time.sleep(1)
+
+    if not args.dry_run:
+        save_seen(seen + [i["link"] for i in new])
+
+
+if __name__ == "__main__":
+    main()

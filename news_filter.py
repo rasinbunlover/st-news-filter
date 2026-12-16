@@ -66,8 +66,13 @@ KEEP a headline only if it is about money and markets:
 DROP:
 - politics and diplomacy: visits, summits, talks, elections, appointments and statements, even when they mention "economic ties" or "cooperation" in general terms
 - wars, military news, missile tests and attacks, unless the headline itself is about a market, price or company
-- crime and courts, scams, data breaches at small firms, accidents, disasters, weather, health, transport, lifestyle, sport and entertainment
-- small local businesses, workplace and personal-finance advice, explainers, analysis or feature pieces, opinion, letters, podcasts and videos
+- crime, arrests, trials and espionage cases, even when the people work in business or tech
+- scams, cyberattacks and data breaches, unless the headline is about a listed company's shares or results
+- migration and citizenship, accidents, disasters, weather, health, transport, lifestyle, sport and entertainment
+- small or private firms (a start-up closing, a handful of layoffs, a local lawsuit), company profiles and features
+- workplace and personal-finance advice, explainers, analysis pieces, opinion, letters, podcasts and videos
+
+When unsure, drop it. A short list of real finance news is better than a long mixed one.
 
 Examples:
 KEEP: Bitcoin falls below US$44,000 as rate and growth fears deepen crypto sell-off
@@ -76,7 +81,8 @@ KEEP: Indonesia central bank surprises with rate hike to defend 'too cheap' rupi
 KEEP: Singapore's three data centre REITs fall amid growing doubts over AI spending
 DROP: S'pore, Canada to strengthen economic ties during PM Wong's visit to Ottawa
 DROP: North Korea fires short-range ballistic missiles off its west coast, Seoul says
-DROP: Meta removes 245,000 suspected scam accounts in global operation
+DROP: Meta removes 245,000 suspected scam accounts in global operation, with help from Singapore police
+DROP: Data storytelling platform Kontinentalist to cease operations by end-Jan 2027, 17 employees laid off
 DROP: How workers can recover unpaid salaries and CPF contributions
 
 Headlines (numbered):

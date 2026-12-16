@@ -42,6 +42,17 @@ Repo **Settings → Secrets and variables → Actions → New repository secret*
 
 The first run only remembers the headlines already on ST, so your chat isn't flooded. New headlines start arriving from the next run.
 
+## The 10-minute timer
+GitHub's own `schedule` in `news.yml` hardly ever fires on this repo (once in its first two days), so a small Cloudflare Worker in `worker/` starts the workflow instead. Every 10 minutes it calls GitHub's "run workflow" API, the same as pressing **Run workflow**. The schedule in `news.yml` stays as a backup. An extra run does no harm: runs queue one at a time, and headlines already seen are skipped.
+
+The Worker needs one secret, `GITHUB_TOKEN`: a fine-grained token (github.com → Settings → Developer settings → Fine-grained tokens) for **this repository only**, with **Actions: Read and write** and nothing else. Copy the token, then, from the `worker/` folder:
+```
+npm install
+npx wrangler deploy
+pbpaste | tr -d '[:space:]' | npx wrangler secret put GITHUB_TOKEN
+```
+When the token expires, runs stop. Make a new token and run the last line again. Cloudflare's dashboard (Workers → st-news-cron → Settings → Trigger Events) shows each timer run and whether GitHub accepted it.
+
 ## The website feed
 Every headline the bot keeps is also saved to `feed.json` (the latest 50, newest first), which rasinbun.com reads from this public repo:
 `https://raw.githubusercontent.com/rasinbunlover/st-news-filter/main/feed.json`
@@ -63,7 +74,8 @@ python news_filter.py --dry-run
 - GitHub Actions: free (public repo).
 - Claude Haiku: roughly 150 headline batches a day, a few hundred tokens each; expect cents a month.
 - Telegram: free.
+- Cloudflare Worker: covered by the Workers Paid plan rasinbun.com already uses (it allows 1,000 timers).
 
 ## Notes
-- GitHub's scheduler can run a few minutes late at busy times, so treat it as "within about 15 minutes", not instant.
+- Cloudflare's timer is on time to the minute. Each run takes about 30 seconds to start and finish on GitHub, so a headline reaches Telegram within about 10 to 12 minutes of appearing on ST.
 - If ST changes a feed address, that feed is skipped with a warning in the Actions log; the others keep working.

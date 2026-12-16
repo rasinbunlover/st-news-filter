@@ -30,6 +30,8 @@ FEEDS = [
 ]
 SEEN_FILE = Path(__file__).with_name("seen.json")
 SEEN_LIMIT = 3000            # how many headline links to remember
+FEED_FILE = Path(__file__).with_name("feed.json")  # the kept headlines, read by rasinbun.com
+FEED_LIMIT = 50              # how many kept headlines feed.json holds
 MAX_POSTS_PER_RUN = 15       # safety cap so a backlog never floods the chat
 CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-haiku-5-5")
 
@@ -80,6 +82,18 @@ def load_seen():
 
 def save_seen(seen):
     SEEN_FILE.write_text(json.dumps(seen[-SEEN_LIMIT:], indent=0))
+
+
+def save_feed(kept):
+    """Add the kept headlines to feed.json, newest first, for rasinbun.com to show."""
+    try:
+        old = json.loads(FEED_FILE.read_text())["items"] if FEED_FILE.exists() else []
+    except (json.JSONDecodeError, KeyError, TypeError):
+        old = []
+    links = {i["link"] for i in kept}
+    new = [{"title": i["title"], "link": i["link"], "time": i["ts"], "source": "The Straits Times"} for i in kept]
+    items = sorted(new + [o for o in old if o.get("link") not in links], key=lambda i: i.get("time") or 0, reverse=True)
+    FEED_FILE.write_text(json.dumps({"updated": int(time.time()), "items": items[:FEED_LIMIT]}, ensure_ascii=False, indent=1) + "\n")
 
 
 def fetch_items(feed_urls):
@@ -208,6 +222,8 @@ def main():
 
     if not args.dry_run:
         save_seen(seen + [i["link"] for i in new])
+        if keep:
+            save_feed(keep)
 
 
 if __name__ == "__main__":

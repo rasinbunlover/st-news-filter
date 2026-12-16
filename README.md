@@ -42,6 +42,10 @@ Repo **Settings → Secrets and variables → Actions → New repository secret*
 
 The first run only remembers the headlines already on ST, so your chat isn't flooded. New headlines start arriving from the next run.
 
+## The website feed
+Every headline the bot keeps is also saved to `feed.json` (the latest 50, newest first), which rasinbun.com reads from this public repo:
+`https://raw.githubusercontent.com/rasinbunlover/st-news-filter/main/feed.json`
+
 ## Adjusting it
 All the settings are at the top of `news_filter.py`:
 - `FEEDS`: add or remove feeds (any RSS feed works, e.g. CNA or Business Times).

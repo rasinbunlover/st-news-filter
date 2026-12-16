@@ -66,7 +66,7 @@ DROP everything else: lifestyle, opinion, letters, crime, accidents, sports, ent
 Headlines (numbered):
 {items}
 
-Reply with JSON only, in this shape: {{"keep": [numbers of the headlines to keep]}}"""
+Reply with the numbers of the headlines to keep. If none qualify, return an empty list."""
 
 # ---------------------------------------------------------------- helpers
 def load_seen():
@@ -105,7 +105,16 @@ def keyword_filter(items):
     return [i for i in items if KEEP_RE.search(i["title"]) and not DROP_RE.search(i["title"])]
 
 
+KEEP_SCHEMA = {
+    "type": "object",
+    "properties": {"keep": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["keep"],
+    "additionalProperties": False,
+}
+
+
 def claude_filter(items):
+    """Ask Claude which headlines to keep. Returns None on any problem, so the caller falls back to keywords."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key or not items:
         return None
@@ -115,15 +124,24 @@ def claude_filter(items):
         client = anthropic.Anthropic(api_key=key)
         msg = client.messages.create(
             model=CLAUDE_MODEL,
-            max_tokens=400,
+            # Haiku 5.5 thinks before it answers, and the thinking counts towards max_tokens.
+            # 400 was used up by thinking alone, leaving no answer, so every run kept nothing.
+            max_tokens=4000,
+            output_config={
+                "effort": "low",
+                "format": {"type": "json_schema", "schema": KEEP_SCHEMA},
+            },
             messages=[{"role": "user", "content": CLAUDE_PROMPT.format(items=numbered)}],
         )
-        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        match = re.search(r"\{.*\}", text, re.S)
-        keep = json.loads(match.group(0))["keep"] if match else []
-        return [items[n - 1] for n in keep if isinstance(n, int) and 1 <= n <= len(items)]
+        if msg.stop_reason != "end_turn":
+            raise RuntimeError(f"stop_reason={msg.stop_reason}")
+        text = next(b.text for b in msg.content if b.type == "text")
+        keep = json.loads(text)["keep"]
+        kept = [items[n - 1] for n in sorted(set(keep)) if isinstance(n, int) and 1 <= n <= len(items)]
+        print(f"claude: kept {len(kept)} of {len(items)} ({msg.usage.output_tokens} output tokens)")
+        return kept
     except Exception as exc:  # fall back to keywords rather than miss news
-        print(f"warning: Claude filter failed ({exc}); using keywords", file=sys.stderr)
+        print(f"warning: Claude filter failed ({exc!r}); using keywords", file=sys.stderr)
         return None
 
 

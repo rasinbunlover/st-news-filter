@@ -2,7 +2,8 @@ name: ST market news
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Odd minutes: GitHub drops many runs scheduled on the hour and on round minutes.
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
 
 permissions:

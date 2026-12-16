@@ -54,16 +54,36 @@ forum:|letters?:|opinion|commentary|askST|ask st\b|in pictures|photos:
 KEEP_RE = re.compile(r"\b(?:" + KEEP_WORDS.replace("\n", "").strip() + ")", re.I)
 DROP_RE = re.compile(r"\b(?:" + DROP_WORDS.replace("\n", "").strip() + ")", re.I)
 
-CLAUDE_PROMPT = """You filter news headlines for a Singapore-based investor who wants only market-moving news.
+CLAUDE_PROMPT = """You pick finance and market news for a Singapore-based investor. Be strict: most headlines should be dropped.
 
-KEEP a headline if it is likely to matter for stock, bond, crypto, currency or commodity markets in the US, Singapore or globally:
-- market moves (indices, bitcoin, gold, oil, currencies, big single-stock moves)
-- central banks, interest rates, inflation, GDP, jobs and other economic data
-- major company news: earnings, guidance, deals, big contracts, IPOs, layoffs, regulatory action
-- government policy, tariffs, sanctions or geopolitics with a clear market impact
+KEEP a headline only if it is about money and markets:
+- prices moving: stocks, indices, bonds and yields, bitcoin and crypto, currencies, gold, oil and other commodities
+- central banks and interest rates, inflation, GDP, jobs, trade figures and other economic data
+- companies' business news: earnings, guidance, deals, listings, big share moves, big investments, plants and contracts, layoffs at large firms, regulators acting against a firm
 - Singapore-listed companies, S-REITs and Singapore banks
+- policy aimed at an industry or at trade: tariffs, export controls, sanctions on firms or commodities, trade or chip deals, taxes on a sector. A leaders' meeting counts only when the headline names a concrete economic outcome like this.
 
-DROP everything else: lifestyle, opinion, letters, crime, accidents, sports, entertainment, local human-interest stories, explainers, podcasts and videos.
+DROP:
+- politics and diplomacy: visits, summits, talks, elections, appointments and statements, even when they mention "economic ties" or "cooperation" in general terms
+- wars, military news, missile tests and attacks, unless the headline itself is about a market, price or company
+- crime, arrests, trials and espionage cases, even when the people work in business or tech
+- scams, cyberattacks and data breaches, unless the headline is about a listed company's shares or results
+- migration and citizenship, accidents, disasters, weather, health, transport, lifestyle, sport and entertainment
+- small or private firms (a start-up closing, a handful of layoffs, a local lawsuit), company profiles and features
+- workplace and personal-finance advice, explainers, analysis pieces, opinion, letters, podcasts and videos
+
+When unsure, drop it. A short list of real finance news is better than a long mixed one.
+
+Examples:
+KEEP: Bitcoin falls below US$44,000 as rate and growth fears deepen crypto sell-off
+KEEP: Xi, Trump agree to cooperate in semiconductor sector: Chinese state media
+KEEP: Indonesia central bank surprises with rate hike to defend 'too cheap' rupiah
+KEEP: Singapore's three data centre REITs fall amid growing doubts over AI spending
+DROP: S'pore, Canada to strengthen economic ties during PM Wong's visit to Ottawa
+DROP: North Korea fires short-range ballistic missiles off its west coast, Seoul says
+DROP: Meta removes 245,000 suspected scam accounts in global operation, with help from Singapore police
+DROP: Data storytelling platform Kontinentalist to cease operations by end-Jan 2027, 17 employees laid off
+DROP: How workers can recover unpaid salaries and CPF contributions
 
 Headlines (numbered):
 {items}
@@ -184,6 +204,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="print instead of posting; don't save seen.json")
     ap.add_argument("--feeds", nargs="*", help="override the feed list (URLs or local files)")
+    ap.add_argument("--all", type=float, metavar="HOURS",
+                    help="with --dry-run: judge every headline from the last HOURS, seen or not (to test the prompt)")
     args = ap.parse_args()
 
     seen = load_seen()
@@ -200,7 +222,11 @@ def main():
 
     seen = seen or []
     seen_set = set(seen)
-    new = [i for i in items if i["link"] not in seen_set]
+    if args.all and args.dry_run:
+        cutoff = time.time() - args.all * 3600
+        new = [i for i in items if i["ts"] >= cutoff]
+    else:
+        new = [i for i in items if i["link"] not in seen_set]
     if not new:
         print("nothing new")
         return
@@ -209,7 +235,8 @@ def main():
     method = "claude"
     if keep is None:
         keep, method = keyword_filter(new), "keywords"
-    keep = keep[-MAX_POSTS_PER_RUN:]
+    if not (args.all and args.dry_run):
+        keep = keep[-MAX_POSTS_PER_RUN:]
     print(f"{len(new)} new, {len(keep)} kept ({method})")
 
     for item in keep:
@@ -219,6 +246,11 @@ def main():
         else:
             post_telegram(line)
             time.sleep(1)
+
+    if args.all and args.dry_run:
+        for item in new:
+            if item not in keep:
+                print("DROP:", item["title"])
 
     if not args.dry_run:
         save_seen(seen + [i["link"] for i in new])

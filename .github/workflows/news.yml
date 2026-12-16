@@ -5,6 +5,11 @@ on:
     # Odd minutes: GitHub drops many runs scheduled on the hour and on round minutes.
     - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
+    inputs:
+      test_hours:
+        description: "Test only: print what the filter keeps from the last N hours, without posting or saving (blank = a normal run)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -24,8 +29,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python news_filter.py
+      - run: |
+          if [ -n "$TEST_HOURS" ]; then python news_filter.py --dry-run --all "$TEST_HOURS"; else python news_filter.py; fi
         env:
+          TEST_HOURS: ${{ inputs.test_hours }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
